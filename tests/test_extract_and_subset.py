@@ -26,19 +26,59 @@ def test_parse_export_csv_without_gtfs_row_raises():
         extract.parse_export_csv("filename;url\r\nreadme;https://x/readme.pdf\r\n")
 
 
-def test_latest_gtfs_url_reads_the_export(monkeypatch):
-    class FakeResponse:
-        content = EXPORT_SAMPLE.encode("utf-8")
+class FakeResponse:
+    def __init__(self, body: str = "", json_body=None, status: int = 200):
+        self.content = body.encode("utf-8")
+        self.text = body
+        self._json = json_body
+        self.status = status
 
-        def raise_for_status(self):
-            pass
+    def raise_for_status(self):
+        if self.status >= 400:
+            raise extract.requests.HTTPError(f"HTTP {self.status}")
 
-    class FakeSession:
-        def get(self, url, timeout):
-            assert url == extract.EXPORT_CSV_URL
-            return FakeResponse()
+    def json(self):
+        return self._json
 
-    assert extract.latest_gtfs_url(FakeSession()).startswith("https://data.iledefrance-mobilites.fr/")
+
+class FakeSession:
+    """Answers the CSV export and the records API with prepared responses."""
+
+    def __init__(self, export: FakeResponse, records: FakeResponse):
+        self.answers = {extract.EXPORT_CSV_URL: export, config.IDFM_DATASET_RECORDS: records}
+        self.calls: list[str] = []
+
+    def get(self, url, timeout):
+        self.calls.append(url)
+        return self.answers[url]
+
+
+GTFS_FILE_URL = ("https://data.iledefrance-mobilites.fr/api/explore/v2.1/catalog/datasets/"
+                 "offre-horaires-tc-gtfs-idfm/files/0123456789abcdef")
+
+
+def test_latest_gtfs_url_reads_the_csv_export():
+    session = FakeSession(FakeResponse(EXPORT_SAMPLE), FakeResponse(status=500))
+    assert extract.latest_gtfs_url(session).endswith("/files/a925e164271e4bca93433756d6a340d1")
+    assert session.calls == [extract.EXPORT_CSV_URL]
+
+
+def test_empty_csv_export_falls_back_to_the_records_api():
+    """First CI run: the CSV export came back with 0 rows."""
+    records = {"total_count": 1, "results": [{"filename": "IDFM_gtfs", "url": {"url": GTFS_FILE_URL}}]}
+    session = FakeSession(FakeResponse("filename;url\r\n"), FakeResponse("{}", json_body=records))
+    assert extract.latest_gtfs_url(session) == GTFS_FILE_URL
+
+
+def test_both_lookups_failing_falls_back_to_the_last_known_url(capsys):
+    session = FakeSession(FakeResponse(status=503), FakeResponse("{}", json_body={"results": []}))
+    assert extract.latest_gtfs_url(session) == config.LAST_KNOWN_GTFS_URL
+    assert "falling back" in capsys.readouterr().out
+
+
+def test_export_with_capitalised_header_and_comma_separator():
+    text = "Filename,URL\r\nIDFM_gtfs," + GTFS_FILE_URL + "\r\n"
+    assert extract.parse_export_csv(text) == GTFS_FILE_URL
 
 
 def test_a_modified_reference_zip_is_refused(monkeypatch):
