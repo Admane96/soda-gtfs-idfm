@@ -1,4 +1,4 @@
-"""Getting the feed: live URL lookup (mocked, no network) and the subset builder."""
+"""Getting the feed: live download with fallback (mocked, no network) and the subset builder."""
 from __future__ import annotations
 
 import csv
@@ -8,77 +8,76 @@ import pytest
 
 from gtfs_dq import config, extract, subset
 
-# What the IDFM dataset export really returns (UTF-8 with BOM, ';' separated)
-EXPORT_SAMPLE = (
-    "\ufefffilename;url\r\n"
-    "IDFM_gtfs;https://data.iledefrance-mobilites.fr/api/explore/v2.1/catalog/datasets/"
-    "offre-horaires-tc-gtfs-idfm/files/a925e164271e4bca93433756d6a340d1\r\n"
-)
-
-
-def test_parse_export_csv_returns_the_gtfs_url():
-    url = extract.parse_export_csv(EXPORT_SAMPLE)
-    assert url.endswith("/files/a925e164271e4bca93433756d6a340d1")
-
-
-def test_parse_export_csv_without_gtfs_row_raises():
-    with pytest.raises(LookupError):
-        extract.parse_export_csv("filename;url\r\nreadme;https://x/readme.pdf\r\n")
-
 
 class FakeResponse:
-    def __init__(self, body: str = "", json_body=None, status: int = 200):
-        self.content = body.encode("utf-8")
-        self.text = body
-        self._json = json_body
-        self.status = status
+    def __init__(self, body: bytes = b"", status: int = 200):
+        self.body, self.status = body, status
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
 
     def raise_for_status(self):
         if self.status >= 400:
-            raise extract.requests.HTTPError(f"HTTP {self.status}")
+            raise extract.requests.HTTPError(f"{self.status} Client Error")
 
-    def json(self):
-        return self._json
+    def iter_content(self, chunk_size):
+        yield self.body
 
 
 class FakeSession:
-    """Answers the CSV export and the records API with prepared responses."""
+    def __init__(self, answers: dict[str, FakeResponse]):
+        self.answers, self.calls = answers, []
 
-    def __init__(self, export: FakeResponse, records: FakeResponse):
-        self.answers = {extract.EXPORT_CSV_URL: export, config.IDFM_DATASET_RECORDS: records}
-        self.calls: list[str] = []
-
-    def get(self, url, timeout):
+    def get(self, url, **kwargs):
         self.calls.append(url)
         return self.answers[url]
 
 
-GTFS_FILE_URL = ("https://data.iledefrance-mobilites.fr/api/explore/v2.1/catalog/datasets/"
-                 "offre-horaires-tc-gtfs-idfm/files/0123456789abcdef")
+def _gtfs_zip_bytes(tmp_path) -> bytes:
+    path = tmp_path / "mini.zip"
+    with zipfile.ZipFile(path, "w") as zf:
+        zf.writestr("stop_times.txt", "trip_id,stop_sequence\n")
+    return path.read_bytes()
 
 
-def test_latest_gtfs_url_reads_the_csv_export():
-    session = FakeSession(FakeResponse(EXPORT_SAMPLE), FakeResponse(status=500))
-    assert extract.latest_gtfs_url(session).endswith("/files/a925e164271e4bca93433756d6a340d1")
-    assert session.calls == [extract.EXPORT_CSV_URL]
+def test_live_sources_are_public_https_urls():
+    assert config.LIVE_GTFS_URLS[0] == "https://eu.ftp.opendatasoft.com/stif/GTFS/IDFM-gtfs.zip"
+    assert all(u.startswith("https://") for u in config.LIVE_GTFS_URLS)
 
 
-def test_empty_csv_export_falls_back_to_the_records_api():
-    """First CI run: the CSV export came back with 0 rows."""
-    records = {"total_count": 1, "results": [{"filename": "IDFM_gtfs", "url": {"url": GTFS_FILE_URL}}]}
-    session = FakeSession(FakeResponse("filename;url\r\n"), FakeResponse("{}", json_body=records))
-    assert extract.latest_gtfs_url(session) == GTFS_FILE_URL
+def test_download_uses_the_first_source_that_works(tmp_path):
+    session = FakeSession({"https://a/feed.zip": FakeResponse(_gtfs_zip_bytes(tmp_path))})
+    path, url = extract.download_latest(tmp_path / "out.zip", ["https://a/feed.zip"], session)
+    assert url == "https://a/feed.zip" and zipfile.is_zipfile(path)
 
 
-def test_both_lookups_failing_falls_back_to_the_last_known_url(capsys):
-    session = FakeSession(FakeResponse(status=503), FakeResponse("{}", json_body={"results": []}))
-    assert extract.latest_gtfs_url(session) == config.LAST_KNOWN_GTFS_URL
-    assert "falling back" in capsys.readouterr().out
+def test_forbidden_source_falls_back_to_the_next_one(tmp_path, capsys):
+    """First CI runs: the IDFM portal API answered 403 Forbidden."""
+    session = FakeSession({
+        "https://portal/files/x": FakeResponse(status=403),
+        "https://mirror/IDFM-gtfs.zip": FakeResponse(_gtfs_zip_bytes(tmp_path)),
+    })
+    _, url = extract.download_latest(tmp_path / "out.zip", list(session.answers), session)
+    assert url == "https://mirror/IDFM-gtfs.zip"
+    assert "403" in capsys.readouterr().out
 
 
-def test_export_with_capitalised_header_and_comma_separator():
-    text = "Filename,URL\r\nIDFM_gtfs," + GTFS_FILE_URL + "\r\n"
-    assert extract.parse_export_csv(text) == GTFS_FILE_URL
+def test_html_page_instead_of_a_zip_is_rejected(tmp_path):
+    session = FakeSession({"https://login/page": FakeResponse(b"<html>Please sign in</html>")})
+    with pytest.raises(RuntimeError, match="not a zip file"):
+        extract.download_latest(tmp_path / "out.zip", ["https://login/page"], session)
+
+
+def test_zip_that_is_not_a_gtfs_is_rejected(tmp_path):
+    other = tmp_path / "other.zip"
+    with zipfile.ZipFile(other, "w") as zf:
+        zf.writestr("readme.txt", "hello")
+    session = FakeSession({"https://x/other.zip": FakeResponse(other.read_bytes())})
+    with pytest.raises(RuntimeError, match="not a GTFS feed"):
+        extract.download_latest(tmp_path / "out.zip", ["https://x/other.zip"], session)
 
 
 def test_a_modified_reference_zip_is_refused(monkeypatch):
