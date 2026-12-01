@@ -298,7 +298,7 @@ both that the check catches the defect and that it does not fire on something el
 | `test_parse_export_csv_without_gtfs_row_raises` | Clear error if IDFM changes the dataset |
 | `test_latest_gtfs_url_reads_the_export` | URL lookup with a fake HTTP session (no network in tests) |
 | `test_a_modified_reference_zip_is_refused` | A changed extract is detected by its SHA-256 |
-| `test_subset_of_the_reference_is_the_reference` | The extract is closed: rebuilding it from itself keeps every row of every file |
+| `test_subset_of_the_reference_is_the_reference` | The extract is closed and reproducible: rebuilt from itself, every file is byte-for-byte identical |
 | `test_subset_keeps_only_metro_rer_and_the_service_window` | On a hand-made feed: Transilien and bus dropped, January trip dropped, station and entrance of a used platform kept |
 | `test_reference_paths_are_consistent` | Configuration and checksum file agree |
 
@@ -354,4 +354,5 @@ validity period and version are not declared; the timeliness checks therefore co
 | 9 | Some injected defects turned other checks red too (a departure at `00:00:01` also made the trip "longer than 6 hours"). | Defects were made smaller (departure = arrival − 30 s) to stay isolated, and when a second check is a legitimate consequence (a duplicated stop_time also breaks the time order), it is listed explicitly in the expected outcomes. The test fails on any **unexpected** change. |
 | 10 | A feed without an optional file (`pathways.txt`) made contracts crash on a missing table. | The loader creates an empty table with the required columns; the file-presence test reports the gap, the contracts still run. |
 | 11 | The bounding-box check warned on 4 stops of the reference. | They are Creil, terminus of RER D in the Oise. Kept as a documented warning: the rule is right, the network crosses the border. |
-| 12 | Rebuilding the extract from the same full feed gave a different SHA-256 each time. | DuckDB reads and writes in parallel, so the row order changed between runs. Every file is now written with `order by all`. The test `test_subset_of_the_reference_is_the_reference` rebuilds the extract from itself and asserts the zip is byte-for-byte the committed one. |
+| 12 | Rebuilding the extract from the same full feed gave a different SHA-256 each time. | DuckDB reads and writes in parallel, so the row order changed between runs. Every file is now written with `order by all`. The test `test_subset_of_the_reference_is_the_reference` rebuilds the extract from itself and asserts every file is byte-for-byte the committed one. |
+| 13 | First CI run: that reproducibility test passed on my machine and failed on GitHub. | The test compared the SHA-256 of the whole zip. The compressed bytes depend on the zlib build (zlib-ng locally, classic zlib on the runner) even when the content is identical. The test now compares the files after decompression; the SHA-256 of the committed zip is still checked to detect any change to the extract. |
