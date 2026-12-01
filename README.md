@@ -8,7 +8,7 @@
 planners, maps and passenger apps all consume it, so a broken row ends up as a wrong departure time on someone's phone.
 
 This project checks that feed with **133 Soda Core data-contract checks** run on **DuckDB**, and proves the checks
-work with **282 pytest tests**, including **36 anomaly-injection tests**: each defect planted in a copy of the data must be caught by its own check.
+work with **281 pytest tests**, including **36 anomaly-injection tests**: each defect planted in a copy of the data must be caught by its own check.
 
 **Live report:** <https://amineadmane.fr/soda-gtfs-idfm/>
 
@@ -46,8 +46,9 @@ Blocking checks (115) fail the build. Plausibility checks that can have a legiti
    (480 000 stop times). It is a valid GTFS feed on its own: the extract builder
    ([`gtfs_dq/subset.py`](gtfs_dq/subset.py)) keeps every row a kept row points to. The CI result on it is
    deterministic, so it gates the build.
-2. **Latest live feed**: CI asks the IDFM portal for the URL of the current file (its id changes with every
-   publication), downloads the full 150 MB feed and runs the same contracts, judged on the current date. The feed
+2. **Latest live feed**: CI downloads the full 150 MB feed from the public Opendatasoft mirror of IDFM listed on
+   [transport.data.gouv.fr](https://transport.data.gouv.fr/resources/80921) (the IDFM portal API requires an account),
+   falls back to the data.gouv.fr stable link, and runs the same contracts, judged on the current date. The feed
    belongs to IDFM, so this job is `continue-on-error`: a red check there is a **finding**, not a broken build.
 
 ## Findings
@@ -78,7 +79,7 @@ The details and the reasoning behind every check are in
 python -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 
-pytest                                # 282 tests on the reference extract (about 45 s)
+pytest                                # 281 tests on the reference extract (about 45 s)
 python -m gtfs_dq.run reference       # Soda contracts on the extract, exit code 1 on a blocking failure
 python -m gtfs_dq.run live            # downloads the latest IDFM feed (150 MB) and checks it
 python -m gtfs_dq.run report          # reports/index.html
@@ -93,7 +94,7 @@ To rebuild the extract from a full feed: `python -m gtfs_dq.subset <unzipped_fee
 contracts/                 one Soda data contract per GTFS file (133 checks)
 data/reference/            reference extract (zip) + SHA256SUMS
 gtfs_dq/
-  extract.py               reference checksum, live URL lookup and download
+  extract.py               reference checksum, live download with fallback
   load.py                  GTFS zip -> DuckDB (raw VARCHAR tables + helper macros and views)
   soda_run.py              runs the contracts, one row per check
   subset.py                builds the reference extract from a full feed
