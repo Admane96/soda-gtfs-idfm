@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import csv
+import zipfile
 
 import pytest
 
@@ -9,7 +10,7 @@ from gtfs_dq import config, extract, subset
 
 # What the IDFM dataset export really returns (UTF-8 with BOM, ';' separated)
 EXPORT_SAMPLE = (
-    "﻿filename;url\r\n"
+    "\ufefffilename;url\r\n"
     "IDFM_gtfs;https://data.iledefrance-mobilites.fr/api/explore/v2.1/catalog/datasets/"
     "offre-horaires-tc-gtfs-idfm/files/a925e164271e4bca93433756d6a340d1\r\n"
 )
@@ -53,12 +54,18 @@ def _count_rows(path):
 
 def test_subset_of_the_reference_is_the_reference(reference_feed, tmp_path):
     """The extract is closed (rebuilding it from itself keeps every row) and
-    reproducible (the rebuilt zip is byte-for-byte the committed one)."""
+    reproducible (every rebuilt file is byte-for-byte the committed one).
+
+    The files are compared after decompression, not the zip itself: the
+    compressed bytes depend on the zlib build of the machine (zlib vs zlib-ng)."""
     out = tmp_path / "again.zip"
     counts = subset.build_subset(reference_feed, out)
     for table, n in counts.items():
         assert n == _count_rows(reference_feed / f"{table}.txt"), table
-    assert extract.sha256(out) == extract.expected_reference_sha256()
+    with zipfile.ZipFile(out) as rebuilt, zipfile.ZipFile(config.REFERENCE_ZIP) as committed:
+        assert sorted(rebuilt.namelist()) == sorted(committed.namelist())
+        for name in committed.namelist():
+            assert rebuilt.read(name) == committed.read(name), name
 
 
 def test_subset_keeps_only_metro_rer_and_the_service_window(tmp_path):
