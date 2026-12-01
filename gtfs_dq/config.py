@@ -27,6 +27,11 @@ IDFM_DATASET_RECORDS = (
     f"{IDFM_PORTAL}/api/explore/v2.1/catalog/datasets/{IDFM_DATASET}/records?limit=20"
 )
 
+# URL given by the portal's export on 2026-12-01: used only if both lookups fail.
+LAST_KNOWN_GTFS_URL = (
+    f"{IDFM_PORTAL}/api/explore/v2.1/catalog/datasets/{IDFM_DATASET}/files/a925e164271e4bca93433756d6a340d1"
+)
+
 # Soda data source name used in every contract ("dataset: gtfs/main/<table>").
 DATA_SOURCE_NAME = "gtfs"
 
