@@ -5,7 +5,7 @@ building it. Rule ids (`AG01`, `ST15`...) are the ones shown in the report.
 
 - [1. How the pieces fit](#1-how-the-pieces-fit)
 - [2. Soda contracts (133 checks)](#2-soda-contracts-133-checks)
-- [3. pytest suites (279 tests)](#3-pytest-suites-279-tests)
+- [3. pytest suites (282 tests)](#3-pytest-suites-279-tests)
 - [4. Findings in the real data](#4-findings-in-the-real-data)
 - [5. Problems met and how they were solved](#5-problems-met-and-how-they-were-solved)
 
@@ -200,7 +200,7 @@ number).
 
 ---
 
-## 3. pytest suites (279 tests)
+## 3. pytest suites (282 tests)
 
 ### `test_reference_extract.py` - 51 tests: the file before any SQL
 
@@ -290,13 +290,16 @@ both that the check catches the defect and that it does not fire on something el
 | `test_v_stop_times_links_each_stop_to_the_previous_one` | Previous stop, times in seconds, hop of 120 s and about 1.35 km |
 | `test_missing_optional_file_gives_an_empty_table` | A feed without `pathways.txt` still loads |
 
-### `test_extract_and_subset.py` - 7 tests: getting the feed
+### `test_extract_and_subset.py` - 10 tests: getting the feed
 
 | Test | What it proves |
 |---|---|
 | `test_parse_export_csv_returns_the_gtfs_url` | Reads the real IDFM export (BOM, `;`) |
 | `test_parse_export_csv_without_gtfs_row_raises` | Clear error if IDFM changes the dataset |
-| `test_latest_gtfs_url_reads_the_export` | URL lookup with a fake HTTP session (no network in tests) |
+| `test_latest_gtfs_url_reads_the_csv_export` | URL lookup with a fake HTTP session (no network in tests) |
+| `test_empty_csv_export_falls_back_to_the_records_api` | If the CSV export is empty, the JSON records API is used |
+| `test_both_lookups_failing_falls_back_to_the_last_known_url` | If both fail, the last known URL is used with a warning in the log |
+| `test_export_with_capitalised_header_and_comma_separator` | The parser does not depend on header case or separator |
 | `test_a_modified_reference_zip_is_refused` | A changed extract is detected by its SHA-256 |
 | `test_subset_of_the_reference_is_the_reference` | The extract is closed and reproducible: rebuilt from itself, every file is byte-for-byte identical |
 | `test_subset_keeps_only_metro_rer_and_the_service_window` | On a hand-made feed: Transilien and bus dropped, January trip dropped, station and entrance of a used platform kept |
@@ -356,3 +359,4 @@ validity period and version are not declared; the timeliness checks therefore co
 | 11 | The bounding-box check warned on 4 stops of the reference. | They are Creil, terminus of RER D in the Oise. Kept as a documented warning: the rule is right, the network crosses the border. |
 | 12 | Rebuilding the extract from the same full feed gave a different SHA-256 each time. | DuckDB reads and writes in parallel, so the row order changed between runs. Every file is now written with `order by all`. The test `test_subset_of_the_reference_is_the_reference` rebuilds the extract from itself and asserts every file is byte-for-byte the committed one. |
 | 13 | First CI run: that reproducibility test passed on my machine and failed on GitHub. | The test compared the SHA-256 of the whole zip. The compressed bytes depend on the zlib build (zlib-ng locally, classic zlib on the runner) even when the content is identical. The test now compares the files after decompression; the SHA-256 of the committed zip is still checked to detect any change to the extract. |
+| 14 | First CI run of the live job: `LookupError: no GTFS URL in the dataset export (0 rows)`. The CSV export called by CI came back without rows, although the same export from the portal's web page did contain the URL. | The lookup now has three levels: CSV export (tolerant on header case and separator), then the JSON records API (the file URL is searched anywhere in the answer), then the last URL known to work, with a warning in the log. The download also checks that the answer is really a zip. Each level has its own unit test with a fake HTTP session. |
