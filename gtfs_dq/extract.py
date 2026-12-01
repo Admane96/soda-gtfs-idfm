@@ -1,15 +1,15 @@
 """Get the feed: the reference extract from the repository, or the latest
 GTFS published by Ile-de-France Mobilites (live mode, used in CI).
 
-The IDFM file id changes with every publication (3 times a day), so the live
-mode first asks the dataset export (a small CSV "filename;url") for the URL of
-the current file, then downloads it.
+Where the live feed comes from: the IDFM portal API answers 403 Forbidden to
+anonymous clients (CI has no account there). The same file is published openly
+on the Opendatasoft FTP mirror listed by transport.data.gouv.fr, the French
+national access point for transport data (resource 80921). The mirror is tried
+first, then the data.gouv.fr stable link to the same resource.
 """
 from __future__ import annotations
 
-import csv
 import hashlib
-import io
 import zipfile
 from pathlib import Path
 
@@ -17,11 +17,7 @@ import requests
 
 from gtfs_dq import config
 
-EXPORT_CSV_URL = (
-    f"{config.IDFM_PORTAL}/api/explore/v2.1/catalog/datasets/{config.IDFM_DATASET}"
-    "/exports/csv?delimiter=%3B"
-)
-TIMEOUT = 120
+TIMEOUT = 300
 
 
 def sha256(path: Path) -> str:
@@ -49,71 +45,29 @@ def reference_zip() -> Path:
     return config.REFERENCE_ZIP
 
 
-def parse_export_csv(text: str) -> str:
-    """Return the GTFS URL from the dataset export ('filename;url').
-
-    Tolerant on purpose: header case, separator (';' or ',') and BOM may vary."""
-    text = text.lstrip("\ufeff")
-    delimiter = ";" if text.count(";") >= text.count(",") else ","
-    rows = list(csv.DictReader(io.StringIO(text), delimiter=delimiter))
-    for row in rows:
-        row = {(k or "").strip().lower(): (v or "").strip() for k, v in row.items()}
-        url = row.get("url", "")
-        if url.startswith("http") and ("gtfs" in row.get("filename", "").lower() or "/files/" in url):
-            return url
-    raise LookupError(f"no GTFS URL in the dataset export ({len(rows)} rows): {text[:200]!r}")
-
-
-def find_file_url(obj) -> str | None:
-    """First '.../files/<id>' URL found anywhere in a JSON answer of the portal."""
-    if isinstance(obj, str):
-        return obj if obj.startswith("http") and "/files/" in obj else None
-    items = obj.values() if isinstance(obj, dict) else obj if isinstance(obj, list) else []
-    for item in items:
-        found = find_file_url(item)
-        if found:
-            return found
-    return None
-
-
-def latest_gtfs_url(session: requests.Session | None = None) -> str:
-    """URL of the current GTFS file. Tries, in order:
-    1. the CSV export of the dataset (what the portal's "Export" button returns);
-    2. the JSON records API (same data, other format);
-    3. the last URL known to work (config.LAST_KNOWN_GTFS_URL), with a warning.
-    """
-    s = session or requests.Session()
-    attempts: list[str] = []
-    try:
-        resp = s.get(EXPORT_CSV_URL, timeout=TIMEOUT)
-        resp.raise_for_status()
-        return parse_export_csv(resp.content.decode("utf-8-sig"))
-    except (requests.RequestException, LookupError) as exc:
-        attempts.append(f"CSV export: {exc}")
-    try:
-        resp = s.get(config.IDFM_DATASET_RECORDS, timeout=TIMEOUT)
-        resp.raise_for_status()
-        url = find_file_url(resp.json())
-        if url:
-            return url
-        attempts.append(f"records API: no file URL in {resp.text[:200]!r}")
-    except (requests.RequestException, ValueError) as exc:
-        attempts.append(f"records API: {exc}")
-    for line in attempts:
-        print(f"[warning] {line}")
-    print(f"[warning] falling back to the last known GTFS URL: {config.LAST_KNOWN_GTFS_URL}")
-    return config.LAST_KNOWN_GTFS_URL
-
-
-def download_latest(dest: Path) -> tuple[Path, str]:
-    """Download the current full GTFS to ``dest`` and return (path, url)."""
-    url = latest_gtfs_url()
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    with requests.get(url, stream=True, timeout=TIMEOUT) as resp:
+def _download(url: str, dest: Path, session) -> None:
+    with session.get(url, stream=True, timeout=TIMEOUT, allow_redirects=True) as resp:
         resp.raise_for_status()
         with dest.open("wb") as f:
             for chunk in resp.iter_content(chunk_size=1 << 20):
                 f.write(chunk)
     if not zipfile.is_zipfile(dest):
-        raise ValueError(f"{url} did not return a zip file: {dest.read_bytes()[:200]!r}")
-    return dest, url
+        raise ValueError(f"not a zip file: {dest.read_bytes()[:120]!r}")
+    with zipfile.ZipFile(dest) as zf:
+        if "stop_times.txt" not in zf.namelist():
+            raise ValueError("zip without stop_times.txt: not a GTFS feed")
+
+
+def download_latest(dest: Path, urls: list[str] | None = None, session=None) -> tuple[Path, str]:
+    """Download the current full GTFS to ``dest`` from the first source that works."""
+    s = session or requests.Session()
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    errors = []
+    for url in urls or config.LIVE_GTFS_URLS:
+        try:
+            _download(url, dest, s)
+            return dest, url
+        except (requests.RequestException, ValueError) as exc:
+            print(f"[warning] {url}: {exc}")
+            errors.append(f"{url}: {exc}")
+    raise RuntimeError("no GTFS source answered with a valid feed:\n" + "\n".join(errors))

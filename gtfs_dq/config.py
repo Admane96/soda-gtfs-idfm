@@ -19,18 +19,13 @@ REFERENCE_SHA256_FILE = REFERENCE_DIR / "SHA256SUMS"
 REFERENCE_FIRST_DAY = "2026-12-01"
 REFERENCE_LAST_DAY = "2026-12-03"
 
-# IDFM open data portal (Opendatasoft). The file id of the GTFS changes with
-# every publication, so the live mode looks it up through the dataset API.
-IDFM_DATASET = "offre-horaires-tc-gtfs-idfm"
-IDFM_PORTAL = "https://data.iledefrance-mobilites.fr"
-IDFM_DATASET_RECORDS = (
-    f"{IDFM_PORTAL}/api/explore/v2.1/catalog/datasets/{IDFM_DATASET}/records?limit=20"
-)
-
-# URL given by the portal's export on 2026-12-01: used only if both lookups fail.
-LAST_KNOWN_GTFS_URL = (
-    f"{IDFM_PORTAL}/api/explore/v2.1/catalog/datasets/{IDFM_DATASET}/files/a925e164271e4bca93433756d6a340d1"
-)
+# Live feed sources, tried in this order (see gtfs_dq/extract.py).
+# 1. Opendatasoft FTP mirror of IDFM, listed on transport.data.gouv.fr (resource 80921)
+# 2. data.gouv.fr stable link to the same resource
+LIVE_GTFS_URLS = [
+    "https://eu.ftp.opendatasoft.com/stif/GTFS/IDFM-gtfs.zip",
+    "https://www.data.gouv.fr/api/1/datasets/r/413988ed-d340-467b-8be2-7b999fcd207a",
+]
 
 # Soda data source name used in every contract ("dataset: gtfs/main/<table>").
 DATA_SOURCE_NAME = "gtfs"
