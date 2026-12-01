@@ -8,7 +8,7 @@
 planners, maps and passenger apps all consume it, so a broken row ends up as a wrong departure time on someone's phone.
 
 This project checks that feed with **133 Soda Core data-contract checks** run on **DuckDB**, and proves the checks
-work with **279 pytest tests**, including **36 anomaly-injection tests**: each defect planted in a copy of the data must be caught by its own check.
+work with **282 pytest tests**, including **36 anomaly-injection tests**: each defect planted in a copy of the data must be caught by its own check.
 
 **Live report:** <https://amineadmane.fr/soda-gtfs-idfm/>
 
@@ -78,7 +78,7 @@ The details and the reasoning behind every check are in
 python -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 
-pytest                                # 279 tests on the reference extract (about 45 s)
+pytest                                # 282 tests on the reference extract (about 45 s)
 python -m gtfs_dq.run reference       # Soda contracts on the extract, exit code 1 on a blocking failure
 python -m gtfs_dq.run live            # downloads the latest IDFM feed (150 MB) and checks it
 python -m gtfs_dq.run report          # reports/index.html
