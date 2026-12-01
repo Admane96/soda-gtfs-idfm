@@ -10,6 +10,7 @@ from __future__ import annotations
 import csv
 import hashlib
 import io
+import zipfile
 from pathlib import Path
 
 import requests
@@ -49,19 +50,59 @@ def reference_zip() -> Path:
 
 
 def parse_export_csv(text: str) -> str:
-    """Return the GTFS URL from the dataset export ('filename;url')."""
-    rows = list(csv.DictReader(io.StringIO(text.lstrip("﻿")), delimiter=";"))
+    """Return the GTFS URL from the dataset export ('filename;url').
+
+    Tolerant on purpose: header case, separator (';' or ',') and BOM may vary."""
+    text = text.lstrip("\ufeff")
+    delimiter = ";" if text.count(";") >= text.count(",") else ","
+    rows = list(csv.DictReader(io.StringIO(text), delimiter=delimiter))
     for row in rows:
-        if "gtfs" in (row.get("filename") or "").lower() and row.get("url", "").startswith("http"):
-            return row["url"]
-    raise LookupError(f"no GTFS URL in the dataset export ({len(rows)} rows)")
+        row = {(k or "").strip().lower(): (v or "").strip() for k, v in row.items()}
+        url = row.get("url", "")
+        if url.startswith("http") and ("gtfs" in row.get("filename", "").lower() or "/files/" in url):
+            return url
+    raise LookupError(f"no GTFS URL in the dataset export ({len(rows)} rows): {text[:200]!r}")
+
+
+def find_file_url(obj) -> str | None:
+    """First '.../files/<id>' URL found anywhere in a JSON answer of the portal."""
+    if isinstance(obj, str):
+        return obj if obj.startswith("http") and "/files/" in obj else None
+    items = obj.values() if isinstance(obj, dict) else obj if isinstance(obj, list) else []
+    for item in items:
+        found = find_file_url(item)
+        if found:
+            return found
+    return None
 
 
 def latest_gtfs_url(session: requests.Session | None = None) -> str:
+    """URL of the current GTFS file. Tries, in order:
+    1. the CSV export of the dataset (what the portal's "Export" button returns);
+    2. the JSON records API (same data, other format);
+    3. the last URL known to work (config.LAST_KNOWN_GTFS_URL), with a warning.
+    """
     s = session or requests.Session()
-    resp = s.get(EXPORT_CSV_URL, timeout=TIMEOUT)
-    resp.raise_for_status()
-    return parse_export_csv(resp.content.decode("utf-8-sig"))
+    attempts: list[str] = []
+    try:
+        resp = s.get(EXPORT_CSV_URL, timeout=TIMEOUT)
+        resp.raise_for_status()
+        return parse_export_csv(resp.content.decode("utf-8-sig"))
+    except (requests.RequestException, LookupError) as exc:
+        attempts.append(f"CSV export: {exc}")
+    try:
+        resp = s.get(config.IDFM_DATASET_RECORDS, timeout=TIMEOUT)
+        resp.raise_for_status()
+        url = find_file_url(resp.json())
+        if url:
+            return url
+        attempts.append(f"records API: no file URL in {resp.text[:200]!r}")
+    except (requests.RequestException, ValueError) as exc:
+        attempts.append(f"records API: {exc}")
+    for line in attempts:
+        print(f"[warning] {line}")
+    print(f"[warning] falling back to the last known GTFS URL: {config.LAST_KNOWN_GTFS_URL}")
+    return config.LAST_KNOWN_GTFS_URL
 
 
 def download_latest(dest: Path) -> tuple[Path, str]:
@@ -73,4 +114,6 @@ def download_latest(dest: Path) -> tuple[Path, str]:
         with dest.open("wb") as f:
             for chunk in resp.iter_content(chunk_size=1 << 20):
                 f.write(chunk)
+    if not zipfile.is_zipfile(dest):
+        raise ValueError(f"{url} did not return a zip file: {dest.read_bytes()[:200]!r}")
     return dest, url
