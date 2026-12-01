@@ -1,0 +1,137 @@
+# Soda data contract - calendar.txt
+# The variable check_date is the day the feed is judged on: the publication
+# day of the reference extract, or today for the live feed.
+dataset: gtfs/main/calendar
+description: Weekly service patterns with a start and an end date.
+
+variables:
+  check_date:
+    default: "2026-12-01"
+
+columns:
+  - name: service_id
+    data_type: VARCHAR
+    checks:
+      - missing:
+          name: service_id is filled
+          attributes: {dimension: completeness, rule: CA01}
+      - duplicate:
+          name: service_id is unique
+          attributes: {dimension: uniqueness, rule: CA02}
+  - name: monday
+    data_type: VARCHAR
+    checks:
+      - invalid:
+          name: monday..sunday flags are 0 or 1 (monday)
+          valid_values: ['0', '1']
+          attributes: {dimension: validity, rule: CA03a}
+  - name: tuesday
+    data_type: VARCHAR
+    checks:
+      - invalid:
+          name: monday..sunday flags are 0 or 1 (tuesday)
+          valid_values: ['0', '1']
+          attributes: {dimension: validity, rule: CA03b}
+  - name: wednesday
+    data_type: VARCHAR
+    checks:
+      - invalid:
+          name: monday..sunday flags are 0 or 1 (wednesday)
+          valid_values: ['0', '1']
+          attributes: {dimension: validity, rule: CA03c}
+  - name: thursday
+    data_type: VARCHAR
+    checks:
+      - invalid:
+          name: monday..sunday flags are 0 or 1 (thursday)
+          valid_values: ['0', '1']
+          attributes: {dimension: validity, rule: CA03d}
+  - name: friday
+    data_type: VARCHAR
+    checks:
+      - invalid:
+          name: monday..sunday flags are 0 or 1 (friday)
+          valid_values: ['0', '1']
+          attributes: {dimension: validity, rule: CA03e}
+  - name: saturday
+    data_type: VARCHAR
+    checks:
+      - invalid:
+          name: monday..sunday flags are 0 or 1 (saturday)
+          valid_values: ['0', '1']
+          attributes: {dimension: validity, rule: CA03f}
+  - name: sunday
+    data_type: VARCHAR
+    checks:
+      - invalid:
+          name: monday..sunday flags are 0 or 1 (sunday)
+          valid_values: ['0', '1']
+          attributes: {dimension: validity, rule: CA03g}
+  - name: start_date
+    data_type: VARCHAR
+    checks:
+      - invalid:
+          name: start_date is a real YYYYMMDD date
+          valid_format:
+            name: YYYYMMDD
+            regex: '^20[0-9]{2}(0[1-9]|1[0-2])(0[1-9]|[12][0-9]|3[01])$'
+          attributes: {dimension: validity, rule: CA04}
+  - name: end_date
+    data_type: VARCHAR
+    checks:
+      - invalid:
+          name: end_date is a real YYYYMMDD date
+          valid_format:
+            name: YYYYMMDD
+            regex: '^20[0-9]{2}(0[1-9]|1[0-2])(0[1-9]|[12][0-9]|3[01])$'
+          attributes: {dimension: validity, rule: CA05}
+
+checks:
+  - schema:
+      name: required columns of calendar.txt are present
+      allow_extra_columns: true
+      allow_other_column_order: true
+      attributes: {dimension: schema, rule: CA00}
+  - failed_rows:
+      name: end_date is not before start_date
+      qualifier: date_order
+      expression: end_date < start_date
+      attributes: {dimension: consistency, rule: CA06}
+  - failed_rows:
+      name: a weekly pattern runs on at least one weekday
+      qualifier: some_day
+      expression: >
+        monday = '0' and tuesday = '0' and wednesday = '0' and thursday = '0'
+        and friday = '0' and saturday = '0' and sunday = '0'
+        and service_id not in (select service_id from main.calendar_dates where exception_type = '1')
+      threshold:
+        level: warn
+      attributes: {dimension: consistency, rule: CA07}
+  - metric:
+      name: the feed covers at least the next 7 days
+      qualifier: coverage_ahead
+      query: |
+        select datediff('day', date '${var.check_date}', max(day)) from main.v_service_days
+      threshold:
+        must_be_greater_than_or_equal: 7
+      attributes: {dimension: timeliness, rule: CA08}
+  - metric:
+      name: every day of the next 7 days has service
+      qualifier: no_empty_day
+      query: |
+        select count(*) from range(date '${var.check_date}', date '${var.check_date}' + interval 7 day,
+                                   interval 1 day) d(day)
+        where cast(d.day as date) not in (
+          select sd.day from main.v_service_days sd
+          where sd.service_id in (select service_id from main.trips))
+      threshold:
+        must_be: 0
+      attributes: {dimension: timeliness, rule: CA09}
+  - metric:
+      name: the feed has already started on the check date
+      qualifier: started
+      query: |
+        select datediff('day', min(day), date '${var.check_date}') from main.v_service_days
+      threshold:
+        must_be_greater_than_or_equal: 0
+      attributes: {dimension: timeliness, rule: CA10}

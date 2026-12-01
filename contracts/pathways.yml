@@ -1,0 +1,105 @@
+# Soda data contract - pathways.txt (walking links inside stations)
+dataset: gtfs/main/pathways
+description: Corridors, stairs, escalators and lifts between entrances and platforms.
+
+columns:
+  - name: pathway_id
+    data_type: VARCHAR
+    checks:
+      - missing:
+          name: pathway_id is filled
+          attributes: {dimension: completeness, rule: PW01}
+      - duplicate:
+          name: pathway_id is unique
+          attributes: {dimension: uniqueness, rule: PW02}
+  - name: from_stop_id
+    data_type: VARCHAR
+    checks:
+      - invalid:
+          name: from_stop_id exists in stops.txt
+          valid_reference_data:
+            dataset: gtfs/main/stops
+            column: stop_id
+          attributes: {dimension: integrity, rule: PW03}
+  - name: to_stop_id
+    data_type: VARCHAR
+    checks:
+      - invalid:
+          name: to_stop_id exists in stops.txt
+          valid_reference_data:
+            dataset: gtfs/main/stops
+            column: stop_id
+          attributes: {dimension: integrity, rule: PW04}
+  - name: pathway_mode
+    data_type: VARCHAR
+    checks:
+      - invalid:
+          name: pathway_mode is 1 to 7
+          valid_values: ['1', '2', '3', '4', '5', '6', '7']
+          attributes: {dimension: validity, rule: PW05}
+  - name: is_bidirectional
+    data_type: VARCHAR
+    checks:
+      - invalid:
+          name: is_bidirectional is 0 or 1
+          valid_values: ['0', '1']
+          attributes: {dimension: validity, rule: PW06}
+  - name: length
+    data_type: VARCHAR
+    optional: true
+    checks:
+      - invalid:
+          name: length is a non-negative decimal
+          valid_format:
+            name: unsigned decimal
+            regex: '^[0-9]+(\.[0-9]+)?$'
+          attributes: {dimension: validity, rule: PW07}
+  - name: traversal_time
+    data_type: VARCHAR
+    optional: true
+    checks:
+      - invalid:
+          name: traversal_time is a positive whole number of seconds
+          valid_format:
+            name: positive integer
+            regex: '^[1-9][0-9]*$'
+          attributes: {dimension: validity, rule: PW08}
+
+checks:
+  - schema:
+      name: required columns of pathways.txt are present
+      allow_extra_columns: true
+      allow_other_column_order: true
+      attributes: {dimension: schema, rule: PW00}
+  - failed_rows:
+      name: a pathway links two different nodes
+      qualifier: not_loop
+      expression: from_stop_id = to_stop_id
+      attributes: {dimension: consistency, rule: PW09}
+  - failed_rows:
+      name: pathway ends are entrances, nodes, platforms or boarding areas, never stations
+      qualifier: no_station_end
+      query: |
+        select p.pathway_id, s.stop_id, s.location_type from main.pathways p
+        join main.stops s on s.stop_id in (p.from_stop_id, p.to_stop_id)
+        where s.location_type = '1'
+      attributes: {dimension: integrity, rule: PW10}
+  - failed_rows:
+      name: walking speed in a corridor (length / traversal_time) is 0.3 to 3 m/s
+      qualifier: walk_speed
+      query: |
+        select pathway_id, length, traversal_time,
+               try_cast(length as double) / try_cast(traversal_time as double) as m_per_s
+        from main.pathways
+        where try_cast(traversal_time as double) > 0 and pathway_mode = '1'
+          and try_cast(length as double) / try_cast(traversal_time as double) not between 0.3 and 3
+      threshold:
+        level: warn
+      attributes: {dimension: plausibility, rule: PW11}
+  - failed_rows:
+      name: a corridor is at most 1 km long
+      qualifier: max_length
+      expression: try_cast(length as double) > 1000
+      threshold:
+        level: warn
+      attributes: {dimension: plausibility, rule: PW12}

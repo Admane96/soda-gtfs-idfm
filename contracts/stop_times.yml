@@ -1,0 +1,174 @@
+# Soda data contract - stop_times.txt (the biggest file: 12 million rows in the full feed)
+dataset: gtfs/main/stop_times
+description: Arrival and departure time of each trip at each stop.
+
+columns:
+  - name: trip_id
+    data_type: VARCHAR
+    checks:
+      - missing:
+          name: trip_id is filled
+          attributes: {dimension: completeness, rule: ST01}
+      - invalid:
+          name: trip_id exists in trips.txt
+          valid_reference_data:
+            dataset: gtfs/main/trips
+            column: trip_id
+          attributes: {dimension: integrity, rule: ST02}
+  - name: stop_id
+    data_type: VARCHAR
+    checks:
+      - invalid:
+          name: stop_id exists in stops.txt
+          valid_reference_data:
+            dataset: gtfs/main/stops
+            column: stop_id
+          attributes: {dimension: integrity, rule: ST03}
+  - name: stop_sequence
+    data_type: VARCHAR
+    checks:
+      - missing:
+          name: stop_sequence is filled
+          attributes: {dimension: completeness, rule: ST04}
+      - invalid:
+          name: stop_sequence is a non-negative integer
+          valid_format:
+            name: digits only
+            regex: '^[0-9]+$'
+          attributes: {dimension: validity, rule: ST05}
+  - name: arrival_time
+    data_type: VARCHAR
+    checks:
+      - invalid:
+          name: arrival_time is H:MM:SS or HH:MM:SS
+          valid_format:
+            name: GTFS time
+            regex: '^[0-9]{1,2}:[0-5][0-9]:[0-5][0-9]$'
+          attributes: {dimension: validity, rule: ST06}
+  - name: departure_time
+    data_type: VARCHAR
+    checks:
+      - invalid:
+          name: departure_time is H:MM:SS or HH:MM:SS
+          valid_format:
+            name: GTFS time
+            regex: '^[0-9]{1,2}:[0-5][0-9]:[0-5][0-9]$'
+          attributes: {dimension: validity, rule: ST07}
+  - name: pickup_type
+    data_type: VARCHAR
+    optional: true
+    checks:
+      - invalid:
+          name: pickup_type is 0 to 3
+          valid_values: ['0', '1', '2', '3']
+          attributes: {dimension: validity, rule: ST08}
+  - name: drop_off_type
+    data_type: VARCHAR
+    optional: true
+    checks:
+      - invalid:
+          name: drop_off_type is 0 to 3
+          valid_values: ['0', '1', '2', '3']
+          attributes: {dimension: validity, rule: ST09}
+  - name: timepoint
+    data_type: VARCHAR
+    optional: true
+    checks:
+      - invalid:
+          name: timepoint is 0 or 1
+          valid_values: ['0', '1']
+          attributes: {dimension: validity, rule: ST10}
+
+checks:
+  - schema:
+      name: required columns of stop_times.txt are present
+      allow_extra_columns: true
+      allow_other_column_order: true
+      attributes: {dimension: schema, rule: ST00}
+  - row_count:
+      name: at least one stop_time
+      threshold:
+        must_be_greater_than: 0
+      attributes: {dimension: volume, rule: ST11}
+  - duplicate:
+      name: (trip_id, stop_sequence) is unique
+      columns: [trip_id, stop_sequence]
+      attributes: {dimension: uniqueness, rule: ST12}
+  - failed_rows:
+      name: times are given unless a pickup/drop-off window is used (on-demand)
+      qualifier: times_present
+      expression: >
+        (arrival_time is null or departure_time is null)
+        and start_pickup_drop_off_window is null
+      attributes: {dimension: completeness, rule: ST13}
+  - failed_rows:
+      name: departure_time is not before arrival_time at the same stop
+      qualifier: dep_after_arr
+      query: |
+        select trip_id, seq, arr_s, dep_s from main.v_stop_times where dep_s < arr_s
+      attributes: {dimension: consistency, rule: ST14}
+  - failed_rows:
+      name: times never go backwards along a trip
+      qualifier: monotonic
+      query: |
+        select trip_id, seq, prev_dep_s, arr_s from main.v_stop_times
+        where prev_dep_s is not null and arr_s < prev_dep_s
+      attributes: {dimension: consistency, rule: ST15}
+  - failed_rows:
+      name: a trip never serves the same stop twice in a row
+      qualifier: no_repeat
+      query: |
+        select trip_id, seq, stop_id from main.v_stop_times where stop_id = prev_stop_id
+      threshold:
+        level: warn
+      attributes: {dimension: consistency, rule: ST16}
+  - failed_rows:
+      name: trips stop at boarding locations (location_type 0 or empty), not stations
+      qualifier: stop_is_platform
+      query: |
+        select st.trip_id, st.stop_id, s.location_type
+        from main.stop_times st join main.stops s on s.stop_id = st.stop_id
+        where coalesce(s.location_type, '0') not in ('0')
+      attributes: {dimension: integrity, rule: ST17}
+  - failed_rows:
+      name: metro hop speed is at most 80 km/h
+      qualifier: metro_speed
+      query: |
+        select trip_id, seq, route_short_name, prev_stop_id, stop_id, run_s, round(dist_m) as dist_m,
+               round(dist_m / run_s * 3.6) as kmh
+        from main.v_hops
+        where route_type = '1' and run_s > 0 and dist_m / run_s * 3.6 > 80
+      threshold:
+        level: warn
+      attributes: {dimension: plausibility, rule: ST18}
+  - failed_rows:
+      name: RER and train hop speed is at most 140 km/h
+      qualifier: rail_speed
+      query: |
+        select trip_id, seq, route_short_name, prev_stop_id, stop_id, run_s, round(dist_m) as dist_m,
+               round(dist_m / run_s * 3.6) as kmh
+        from main.v_hops
+        where route_type = '2' and run_s > 0 and dist_m / run_s * 3.6 > 140
+      threshold:
+        level: warn
+      attributes: {dimension: plausibility, rule: ST19}
+  - failed_rows:
+      name: a vehicle never covers distance in zero seconds
+      qualifier: zero_run
+      query: |
+        select trip_id, seq, prev_stop_id, stop_id, round(dist_m) as dist_m
+        from main.v_hops where run_s = 0 and dist_m > 100
+      threshold:
+        level: warn
+      attributes: {dimension: plausibility, rule: ST20}
+  - metric:
+      name: no scheduled trip runs longer than 6 hours (on-demand trips excluded)
+      qualifier: trip_duration
+      query: |
+        select count(*) from (
+          select trip_id from main.v_stop_times
+          where trip_id not in (select trip_id from main.stop_times where pickup_booking_rule_id is not null)
+          group by trip_id having max(arr_s) - min(dep_s) > 6 * 3600)
+      threshold:
+        must_be: 0
+      attributes: {dimension: plausibility, rule: ST21}

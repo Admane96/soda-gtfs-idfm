@@ -1,0 +1,68 @@
+# Soda data contract - agency.txt (GTFS Schedule reference, "agency.txt")
+dataset: gtfs/main/agency
+description: Transit agencies running the routes of the feed.
+
+columns:
+  - name: agency_id
+    data_type: VARCHAR
+    checks:
+      - missing:
+          name: agency_id is filled (several agencies in the feed)
+          attributes: {dimension: completeness, rule: AG01}
+      - duplicate:
+          name: agency_id is unique
+          attributes: {dimension: uniqueness, rule: AG02}
+  - name: agency_name
+    data_type: VARCHAR
+    checks:
+      - missing:
+          name: agency_name is filled
+          attributes: {dimension: completeness, rule: AG03}
+  - name: agency_url
+    data_type: VARCHAR
+    checks:
+      - missing:
+          name: agency_url is filled
+          attributes: {dimension: completeness, rule: AG04}
+      - invalid:
+          name: agency_url is a full http(s) URL
+          valid_format:
+            name: http or https URL
+            regex: '^https?://[^\s]+$'
+          attributes: {dimension: validity, rule: AG05}
+  - name: agency_timezone
+    data_type: VARCHAR
+    checks:
+      - invalid:
+          name: agency_timezone is Europe/Paris
+          valid_values: ['Europe/Paris']
+          attributes: {dimension: validity, rule: AG06}
+  - name: agency_fare_url
+    data_type: VARCHAR
+    optional: true
+    checks:
+      - invalid:
+          name: agency_fare_url is a full http(s) URL when given
+          valid_format:
+            name: http or https URL
+            regex: '^https?://[^\s]+$'
+          attributes: {dimension: validity, rule: AG07}
+
+checks:
+  - schema:
+      name: required columns of agency.txt are present
+      allow_extra_columns: true
+      allow_other_column_order: true
+      attributes: {dimension: schema, rule: AG00}
+  - row_count:
+      name: at least one agency
+      threshold:
+        must_be_greater_than: 0
+      attributes: {dimension: volume, rule: AG08}
+  - metric:
+      name: every agency uses the same timezone (GTFS rule)
+      qualifier: one_timezone
+      query: select count(distinct agency_timezone) from main.agency
+      threshold:
+        must_be: 1
+      attributes: {dimension: consistency, rule: AG09}

@@ -1,0 +1,80 @@
+# Soda data contract - transfers.txt
+dataset: gtfs/main/transfers
+description: Connections between two stops, with the minimum time to change.
+
+columns:
+  - name: from_stop_id
+    data_type: VARCHAR
+    checks:
+      - invalid:
+          name: from_stop_id exists in stops.txt
+          valid_reference_data:
+            dataset: gtfs/main/stops
+            column: stop_id
+          attributes: {dimension: integrity, rule: TF01}
+  - name: to_stop_id
+    data_type: VARCHAR
+    checks:
+      - invalid:
+          name: to_stop_id exists in stops.txt
+          valid_reference_data:
+            dataset: gtfs/main/stops
+            column: stop_id
+          attributes: {dimension: integrity, rule: TF02}
+  - name: transfer_type
+    data_type: VARCHAR
+    checks:
+      - invalid:
+          name: transfer_type is 0 to 5
+          valid_values: ['0', '1', '2', '3', '4', '5']
+          attributes: {dimension: validity, rule: TF03}
+  - name: min_transfer_time
+    data_type: VARCHAR
+    optional: true
+    checks:
+      - invalid:
+          name: min_transfer_time is a whole number of seconds
+          valid_format:
+            name: digits only
+            regex: '^[0-9]+$'
+          attributes: {dimension: validity, rule: TF04}
+
+checks:
+  - schema:
+      name: required columns of transfers.txt are present
+      allow_extra_columns: true
+      allow_other_column_order: true
+      attributes: {dimension: schema, rule: TF00}
+  - duplicate:
+      name: (from_stop_id, to_stop_id) is unique
+      columns: [from_stop_id, to_stop_id]
+      attributes: {dimension: uniqueness, rule: TF05}
+  - failed_rows:
+      name: min_transfer_time is given when transfer_type is 2
+      qualifier: time_for_type2
+      expression: transfer_type = '2' and min_transfer_time is null
+      attributes: {dimension: completeness, rule: TF06}
+  - failed_rows:
+      name: min_transfer_time is at most 30 minutes
+      qualifier: max_time
+      expression: try_cast(min_transfer_time as integer) > 1800
+      threshold:
+        level: warn
+      attributes: {dimension: plausibility, rule: TF07}
+  - failed_rows:
+      name: walking speed implied by the transfer is at most 2 m/s
+      qualifier: walk_speed
+      query: |
+        select t.from_stop_id, t.to_stop_id, t.min_transfer_time,
+               round(haversine_m(try_cast(a.stop_lat as double), try_cast(a.stop_lon as double),
+                                 try_cast(b.stop_lat as double), try_cast(b.stop_lon as double))) as dist_m
+        from main.transfers t
+        join main.stops a on a.stop_id = t.from_stop_id
+        join main.stops b on b.stop_id = t.to_stop_id
+        where try_cast(t.min_transfer_time as integer) > 0
+          and haversine_m(try_cast(a.stop_lat as double), try_cast(a.stop_lon as double),
+                          try_cast(b.stop_lat as double), try_cast(b.stop_lon as double))
+              / try_cast(t.min_transfer_time as integer) > 2
+      threshold:
+        level: warn
+      attributes: {dimension: plausibility, rule: TF08}

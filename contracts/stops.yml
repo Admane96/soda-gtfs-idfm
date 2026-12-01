@@ -1,0 +1,141 @@
+# Soda data contract - stops.txt
+dataset: gtfs/main/stops
+description: Stops, platforms, stations, entrances and generic nodes.
+
+columns:
+  - name: stop_id
+    data_type: VARCHAR
+    checks:
+      - missing:
+          name: stop_id is filled
+          attributes: {dimension: completeness, rule: SP01}
+      - duplicate:
+          name: stop_id is unique
+          attributes: {dimension: uniqueness, rule: SP02}
+  - name: stop_name
+    data_type: VARCHAR
+    checks:
+      - missing:
+          name: stop_name is filled for stops, stations and entrances
+          filter: coalesce(location_type, '0') in ('0', '1', '2')
+          attributes: {dimension: completeness, rule: SP03}
+      - failed_rows:
+          name: stop_name has no leading or trailing spaces
+          qualifier: trimmed
+          expression: stop_name <> trim(stop_name)
+          attributes: {dimension: validity, rule: SP04}
+  - name: stop_lat
+    data_type: VARCHAR
+    checks:
+      - missing:
+          name: stop_lat is filled for stops, stations and entrances
+          filter: coalesce(location_type, '0') in ('0', '1', '2')
+          attributes: {dimension: completeness, rule: SP05}
+      - invalid:
+          name: stop_lat is a decimal number
+          valid_format:
+            name: signed decimal
+            regex: '^-?[0-9]+(\.[0-9]+)?$'
+          attributes: {dimension: validity, rule: SP06}
+  - name: stop_lon
+    data_type: VARCHAR
+    checks:
+      - missing:
+          name: stop_lon is filled for stops, stations and entrances
+          filter: coalesce(location_type, '0') in ('0', '1', '2')
+          attributes: {dimension: completeness, rule: SP07}
+      - invalid:
+          name: stop_lon is a decimal number
+          valid_format:
+            name: signed decimal
+            regex: '^-?[0-9]+(\.[0-9]+)?$'
+          attributes: {dimension: validity, rule: SP08}
+  - name: location_type
+    data_type: VARCHAR
+    optional: true
+    checks:
+      - invalid:
+          name: location_type is 0 to 4
+          valid_values: ['0', '1', '2', '3', '4']
+          attributes: {dimension: validity, rule: SP09}
+  - name: parent_station
+    data_type: VARCHAR
+    optional: true
+    checks:
+      - invalid:
+          name: parent_station exists in stops.txt
+          valid_reference_data:
+            dataset: gtfs/main/stops
+            column: stop_id
+          attributes: {dimension: integrity, rule: SP10}
+  - name: wheelchair_boarding
+    data_type: VARCHAR
+    optional: true
+    checks:
+      - invalid:
+          name: wheelchair_boarding is 0, 1 or 2
+          valid_values: ['0', '1', '2']
+          attributes: {dimension: validity, rule: SP11}
+
+checks:
+  - schema:
+      name: required columns of stops.txt are present
+      allow_extra_columns: true
+      allow_other_column_order: true
+      attributes: {dimension: schema, rule: SP00}
+  - row_count:
+      name: at least one stop
+      threshold:
+        must_be_greater_than: 0
+      attributes: {dimension: volume, rule: SP12}
+  - failed_rows:
+      name: coordinates are inside the Ile-de-France area (bounding box)
+      qualifier: in_idf
+      query: |
+        select stop_id, stop_name, stop_lat, stop_lon from main.stops
+        where try_cast(stop_lat as double) not between 48.10 and 49.25
+           or try_cast(stop_lon as double) not between 1.40 and 3.60
+      threshold:
+        level: warn
+      attributes: {dimension: plausibility, rule: SP13}
+  - failed_rows:
+      name: stations (location_type 1) have no parent_station
+      qualifier: station_no_parent
+      expression: location_type = '1' and parent_station is not null
+      attributes: {dimension: consistency, rule: SP14}
+  - failed_rows:
+      name: entrances, generic nodes and boarding areas have a parent_station
+      qualifier: child_has_parent
+      expression: location_type in ('2', '3', '4') and parent_station is null
+      attributes: {dimension: consistency, rule: SP15}
+  - failed_rows:
+      name: the parent of a stop, entrance or node is a station
+      qualifier: parent_is_station
+      query: |
+        select c.stop_id, c.location_type, p.stop_id as parent_id, p.location_type as parent_type
+        from main.stops c join main.stops p on p.stop_id = c.parent_station
+        where coalesce(c.location_type, '0') in ('0', '2', '3') and coalesce(p.location_type, '0') <> '1'
+      attributes: {dimension: consistency, rule: SP16}
+  - failed_rows:
+      name: a platform is less than 1 km from its parent station
+      qualifier: near_parent
+      query: |
+        select c.stop_id, c.stop_name, p.stop_id as parent_id,
+               round(haversine_m(try_cast(c.stop_lat as double), try_cast(c.stop_lon as double),
+                                 try_cast(p.stop_lat as double), try_cast(p.stop_lon as double))) as dist_m
+        from main.stops c join main.stops p on p.stop_id = c.parent_station
+        where haversine_m(try_cast(c.stop_lat as double), try_cast(c.stop_lon as double),
+                          try_cast(p.stop_lat as double), try_cast(p.stop_lon as double)) > 1000
+      threshold:
+        level: warn
+      attributes: {dimension: plausibility, rule: SP17}
+  - failed_rows:
+      name: every station has at least one child
+      qualifier: station_has_child
+      query: |
+        select s.stop_id, s.stop_name from main.stops s
+        where s.location_type = '1'
+          and not exists (select 1 from main.stops c where c.parent_station = s.stop_id)
+      threshold:
+        level: warn
+      attributes: {dimension: integrity, rule: SP18}

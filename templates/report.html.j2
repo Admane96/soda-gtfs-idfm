@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>IDFM GTFS data quality - Soda Core</title>
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --ink:#1d2433; --muted:#5d6678; --line:#e3e6ec;
+          --ok:#1f8a4c; --warn:#b26a00; --ko:#c62828; --accent:#2c4fd8; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; background:var(--bg); color:var(--ink); }
+  header { background:#16213e; color:#fff; padding:28px 32px; }
+  header h1 { margin:0 0 4px; font-size:24px; }
+  header p { margin:0; color:#c5cbe0; }
+  main { max-width:1180px; margin:0 auto; padding:24px 20px 60px; }
+  .tabs { display:flex; gap:8px; margin-bottom:18px; }
+  .tabs button { border:1px solid var(--line); background:#fff; padding:8px 16px; border-radius:6px; cursor:pointer; font-size:14px; }
+  .tabs button.active { background:var(--accent); color:#fff; border-color:var(--accent); }
+  .run { display:none; } .run.active { display:block; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:18px 20px; margin-bottom:18px; }
+  .card h2 { margin:0 0 12px; font-size:18px; }
+  .meta { color:var(--muted); font-size:13px; word-break:break-all; }
+  .kpis { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:12px; }
+  .kpi { border:1px solid var(--line); border-radius:8px; padding:12px 14px; background:#fff; }
+  .kpi .v { font-size:26px; font-weight:650; }
+  .kpi .l { color:var(--muted); font-size:13px; }
+  .ok { color:var(--ok); } .warn { color:var(--warn); } .ko { color:var(--ko); }
+  table { width:100%; border-collapse:collapse; font-size:14px; }
+  th, td { text-align:left; padding:7px 8px; border-bottom:1px solid var(--line); vertical-align:top; }
+  th { color:var(--muted); font-weight:600; font-size:12px; text-transform:uppercase; letter-spacing:.03em; }
+  td.num, th.num { text-align:right; font-variant-numeric:tabular-nums; }
+  .pill { display:inline-block; padding:1px 8px; border-radius:10px; font-size:12px; font-weight:600; }
+  .pill.passed { background:#e3f4ea; color:var(--ok); }
+  .pill.warn { background:#fff1db; color:var(--warn); }
+  .pill.failed, .pill.not_evaluated { background:#fde4e4; color:var(--ko); }
+  .line { display:inline-block; min-width:34px; text-align:center; font-weight:700; border-radius:4px; padding:1px 6px; }
+  details { border-top:1px solid var(--line); padding:8px 0; }
+  details summary { cursor:pointer; font-weight:600; }
+  .rule { font-family:ui-monospace,Menlo,Consolas,monospace; font-size:12px; color:var(--muted); }
+  footer { text-align:center; color:var(--muted); font-size:13px; margin-top:30px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Ile-de-France Mobilites GTFS - data quality report</h1>
+  <p>Soda Core data contracts on DuckDB &middot; GTFS Schedule reference &middot; referential integrity &middot; plausibility of the timetable</p>
+</header>
+<main>
+{% if not runs %}<div class="card">No results yet.</div>{% endif %}
+<div class="tabs">
+{% for run in runs %}
+  <button class="{{ 'active' if loop.first }}" onclick="show('{{ run.label }}', this)">
+    {{ 'Reference extract' if run.label == 'reference' else 'Latest live feed' }}
+    ({{ run.summary.failed }} failed / {{ run.summary.warn }} warnings)
+  </button>
+{% endfor %}
+</div>
+
+{% for run in runs %}
+<section class="run {{ 'active' if loop.first }}" id="run-{{ run.label }}">
+  <div class="card">
+    <h2>{{ 'Reference extract' if run.label == 'reference' else 'Latest live feed' }}</h2>
+    <p class="meta">Source: {{ run.source }}<br>
+      File: {{ run.zip }} ({{ run.zip_mb }} MB) &middot; sha256 {{ run.zip_sha256[:16] }}&hellip;<br>
+      Judged on {{ run.check_date }} &middot; generated {{ run.generated_at }} &middot;
+      load {{ run.load_seconds }} s &middot; checks {{ run.check_seconds }} s</p>
+    <div class="kpis">
+      <div class="kpi"><div class="v">{{ run.summary.checks }}</div><div class="l">Soda checks</div></div>
+      <div class="kpi"><div class="v ok">{{ run.summary.passed }}</div><div class="l">passed</div></div>
+      <div class="kpi"><div class="v warn">{{ run.summary.warn }}</div><div class="l">warnings</div></div>
+      <div class="kpi"><div class="v ko">{{ run.summary.failed + run.summary.not_evaluated }}</div><div class="l">failed / not evaluated</div></div>
+      <div class="kpi"><div class="v">{{ run.profile.rows.stop_times | thousands }}</div><div class="l">stop_times</div></div>
+      <div class="kpi"><div class="v">{{ run.profile.rows.trips | thousands }}</div><div class="l">trips</div></div>
+    </div>
+    {% if run.errors %}<p class="ko"><strong>Contract errors:</strong><br>{% for e in run.errors %}{{ e }}<br>{% endfor %}</p>{% endif %}
+  </div>
+
+  <div class="card">
+    <h2>Findings (warnings and failures)</h2>
+    {% if run.findings %}
+    <table>
+      <tr><th>Rule</th><th>Outcome</th><th>File</th><th>Check</th><th class="num">Value</th></tr>
+      {% for c in run.findings %}
+      <tr><td class="rule">{{ c.rule }}</td><td><span class="pill {{ c.outcome }}">{{ c.outcome }}</span></td>
+          <td>{{ c.contract }}.txt</td><td>{{ c.name }}</td><td class="num">{{ c.value | thousands if c.value is not none else '-' }}</td></tr>
+      {% endfor %}
+    </table>
+    {% else %}<p class="ok">No finding: every check passed.</p>{% endif %}
+  </div>
+
+  <div class="card">
+    <h2>Results by data quality dimension</h2>
+    <table>
+      <tr><th>Dimension</th><th class="num">Checks</th><th class="num">Passed</th><th class="num">Warnings</th><th class="num">Failed</th></tr>
+      {% for d in run.dimensions %}
+      <tr><td>{{ d.dimension }}</td><td class="num">{{ d.total }}</td><td class="num ok">{{ d.passed }}</td>
+          <td class="num warn">{{ d.warn }}</td><td class="num ko">{{ d.failed + d.not_evaluated }}</td></tr>
+      {% endfor %}
+    </table>
+  </div>
+
+  <div class="card">
+    <h2>Feed profile</h2>
+    <p class="meta">Service from {{ run.profile.first_day }} to {{ run.profile.last_day }}</p>
+    <table>
+      <tr><th>File</th><th class="num">Rows</th></tr>
+      {% for t, n in run.profile.rows.items() %}<tr><td>{{ t }}.txt</td><td class="num">{{ n | thousands }}</td></tr>{% endfor %}
+    </table>
+    <h3>Routes and trips by mode</h3>
+    <table>
+      <tr><th>Mode</th><th class="num">Routes</th><th class="num">Trips</th></tr>
+      {% for m in run.profile.modes %}<tr><td>{{ m.mode }} ({{ m.route_type }})</td><td class="num">{{ m.routes | thousands }}</td><td class="num">{{ m.trips | thousands }}</td></tr>{% endfor %}
+    </table>
+    <h3>Rail lines on {{ run.check_date }}</h3>
+    <table>
+      <tr><th>Line</th><th class="num">Trips that day</th><th>First departure</th><th>Last arrival</th></tr>
+      {% for l in run.profile.lines %}
+      <tr><td><span class="line" style="background:#{{ l.color }};color:#{{ l.text_color }}">{{ l.name }}</span></td>
+          <td class="num">{{ l.trips | thousands }}</td><td>{{ l.first or '-' }}</td><td>{{ l.last or '-' }}</td></tr>
+      {% endfor %}
+    </table>
+  </div>
+
+  <div class="card">
+    <h2>All checks by contract</h2>
+    {% for contract, checks in run.contracts.items() %}
+    <details>
+      <summary>{{ contract }}.txt - {{ checks | selectattr('outcome', 'equalto', 'passed') | list | length }}/{{ checks | length }} passed</summary>
+      <table>
+        <tr><th>Rule</th><th>Check</th><th>Type</th><th>Dimension</th><th>Level</th><th class="num">Value</th><th>Outcome</th></tr>
+        {% for c in checks %}
+        <tr><td class="rule">{{ c.rule }}</td><td>{{ c.name }}</td><td>{{ c.check_type }}</td><td>{{ c.dimension }}</td>
+            <td>{{ c.level }}</td><td class="num">{{ c.value | thousands if c.value is not none else '-' }}</td>
+            <td><span class="pill {{ c.outcome }}">{{ c.outcome }}</span></td></tr>
+        {% endfor %}
+      </table>
+    </details>
+    {% endfor %}
+  </div>
+</section>
+{% endfor %}
+
+<footer>soda-gtfs-idfm &middot; Amine Admane &middot; data: Ile-de-France Mobilites open data (ODbL)</footer>
+</main>
+<script>
+function show(label, btn) {
+  document.querySelectorAll('.run').forEach(s => s.classList.remove('active'));
+  document.querySelectorAll('.tabs button').forEach(b => b.classList.remove('active'));
+  document.getElementById('run-' + label).classList.add('active');
+  btn.classList.add('active');
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,19 @@
+[project]
+name = "soda-gtfs-idfm"
+version = "1.0.0"
+description = "Data quality of the Ile-de-France Mobilites GTFS feed with Soda Core data contracts"
+requires-python = ">=3.11"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+filterwarnings = ["ignore::DeprecationWarning:soda_core.*"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+extend-exclude = ["work", "reports"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "RUF"]
+ignore = ["RUF001", "RUF002", "RUF003"]

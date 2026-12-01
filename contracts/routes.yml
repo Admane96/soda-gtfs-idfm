@@ -1,0 +1,98 @@
+# Soda data contract - routes.txt
+dataset: gtfs/main/routes
+description: Lines of the network (metro, RER, tram, bus...).
+
+columns:
+  - name: route_id
+    data_type: VARCHAR
+    checks:
+      - missing:
+          name: route_id is filled
+          attributes: {dimension: completeness, rule: RO01}
+      - duplicate:
+          name: route_id is unique
+          attributes: {dimension: uniqueness, rule: RO02}
+  - name: agency_id
+    data_type: VARCHAR
+    checks:
+      - missing:
+          name: agency_id is filled (feed has several agencies)
+          attributes: {dimension: completeness, rule: RO03}
+      - invalid:
+          name: agency_id exists in agency.txt
+          valid_reference_data:
+            dataset: gtfs/main/agency
+            column: agency_id
+          attributes: {dimension: integrity, rule: RO04}
+  - name: route_short_name
+    data_type: VARCHAR
+  - name: route_long_name
+    data_type: VARCHAR
+  - name: route_type
+    data_type: VARCHAR
+    checks:
+      - missing:
+          name: route_type is filled
+          attributes: {dimension: completeness, rule: RO05}
+      - invalid:
+          name: route_type is a GTFS basic route type
+          valid_values: ['0', '1', '2', '3', '4', '5', '6', '7', '11', '12']
+          attributes: {dimension: validity, rule: RO06}
+  - name: route_color
+    data_type: VARCHAR
+    checks:
+      - invalid:
+          name: route_color is a 6-digit hex colour
+          valid_format:
+            name: six hexadecimal digits
+            regex: '^[0-9A-Fa-f]{6}$'
+          attributes: {dimension: validity, rule: RO07}
+  - name: route_text_color
+    data_type: VARCHAR
+    checks:
+      - invalid:
+          name: route_text_color is a 6-digit hex colour
+          valid_format:
+            name: six hexadecimal digits
+            regex: '^[0-9A-Fa-f]{6}$'
+          attributes: {dimension: validity, rule: RO08}
+
+checks:
+  - schema:
+      name: required columns of routes.txt are present
+      allow_extra_columns: true
+      allow_other_column_order: true
+      attributes: {dimension: schema, rule: RO00}
+  - row_count:
+      name: at least one route
+      threshold:
+        must_be_greater_than: 0
+      attributes: {dimension: volume, rule: RO09}
+  - failed_rows:
+      name: route_short_name or route_long_name is filled
+      qualifier: has_name
+      expression: route_short_name is null and route_long_name is null
+      attributes: {dimension: completeness, rule: RO10}
+  - failed_rows:
+      name: every route has at least one trip
+      qualifier: has_trips
+      query: |
+        select r.route_id from main.routes r
+        where not exists (select 1 from main.trips t where t.route_id = r.route_id)
+      threshold:
+        level: warn
+      attributes: {dimension: integrity, rule: RO11}
+  - failed_rows:
+      name: route colour and text colour are readable (WCAG AA contrast >= 4.5)
+      qualifier: color_contrast
+      # contrast_ratio() is a DuckDB macro created at load time (gtfs_dq/load.py)
+      query: |
+        select route_id, route_short_name, route_color, route_text_color,
+               round(contrast_ratio(route_color, route_text_color), 2) as contrast
+        from main.routes
+        where regexp_full_match(route_color, '[0-9A-Fa-f]{6}')
+          and regexp_full_match(route_text_color, '[0-9A-Fa-f]{6}')
+          and contrast_ratio(route_color, route_text_color) < 4.5
+      threshold:
+        level: warn
+      attributes: {dimension: plausibility, rule: RO12}

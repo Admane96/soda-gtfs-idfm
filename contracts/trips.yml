@@ -1,0 +1,103 @@
+# Soda data contract - trips.txt
+dataset: gtfs/main/trips
+description: One row per vehicle journey of a route on a service pattern.
+
+columns:
+  - name: route_id
+    data_type: VARCHAR
+    checks:
+      - missing:
+          name: route_id is filled
+          attributes: {dimension: completeness, rule: TR01}
+      - invalid:
+          name: route_id exists in routes.txt
+          valid_reference_data:
+            dataset: gtfs/main/routes
+            column: route_id
+          attributes: {dimension: integrity, rule: TR02}
+  - name: service_id
+    data_type: VARCHAR
+    checks:
+      - missing:
+          name: service_id is filled
+          attributes: {dimension: completeness, rule: TR03}
+  - name: trip_id
+    data_type: VARCHAR
+    checks:
+      - missing:
+          name: trip_id is filled
+          attributes: {dimension: completeness, rule: TR04}
+      - duplicate:
+          name: trip_id is unique
+          attributes: {dimension: uniqueness, rule: TR05}
+  - name: direction_id
+    data_type: VARCHAR
+    optional: true
+    checks:
+      - invalid:
+          name: direction_id is 0 or 1
+          valid_values: ['0', '1']
+          attributes: {dimension: validity, rule: TR06}
+  - name: shape_id
+    data_type: VARCHAR
+    optional: true
+    checks:
+      - invalid:
+          name: shape_id exists in shapes.txt
+          valid_reference_data:
+            dataset: gtfs/main/shapes
+            column: shape_id
+          attributes: {dimension: integrity, rule: TR07}
+  - name: wheelchair_accessible
+    data_type: VARCHAR
+    optional: true
+    checks:
+      - invalid:
+          name: wheelchair_accessible is 0, 1 or 2
+          valid_values: ['0', '1', '2']
+          attributes: {dimension: validity, rule: TR08}
+  - name: bikes_allowed
+    data_type: VARCHAR
+    optional: true
+    checks:
+      - invalid:
+          name: bikes_allowed is 0, 1 or 2
+          valid_values: ['0', '1', '2']
+          attributes: {dimension: validity, rule: TR09}
+
+checks:
+  - schema:
+      name: required columns of trips.txt are present
+      allow_extra_columns: true
+      allow_other_column_order: true
+      attributes: {dimension: schema, rule: TR00}
+  - row_count:
+      name: at least one trip
+      threshold:
+        must_be_greater_than: 0
+      attributes: {dimension: volume, rule: TR10}
+  - failed_rows:
+      name: service_id is declared in calendar.txt or calendar_dates.txt
+      qualifier: service_declared
+      query: |
+        select t.trip_id, t.service_id from main.trips t
+        where t.service_id not in (select service_id from main.v_service_ids)
+      attributes: {dimension: integrity, rule: TR11}
+  - failed_rows:
+      name: every trip has at least two stop_times
+      qualifier: two_stops
+      query: |
+        select t.trip_id, count(st.trip_id) as n_stop_times
+        from main.trips t left join main.stop_times st on st.trip_id = t.trip_id
+        group by t.trip_id
+        having count(st.trip_id) < 2
+      attributes: {dimension: integrity, rule: TR12}
+  - failed_rows:
+      name: a trip and its service run on at least one day
+      qualifier: service_runs
+      query: |
+        select t.trip_id, t.service_id from main.trips t
+        where t.service_id not in (select service_id from main.v_service_days)
+      threshold:
+        level: warn
+      attributes: {dimension: consistency, rule: TR13}
